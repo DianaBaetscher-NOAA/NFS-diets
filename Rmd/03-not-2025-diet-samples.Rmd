@@ -1,0 +1,260 @@
+---
+title: "03-not-2025-diet-samples"
+author: "diana baetscher"
+date: "2026-11-25"
+output: html_document
+---
+
+Sequencing run that Jamie prepped and put on the MiSeq with fur seal diet samples from years prior to 2025.
+
+MiSeq data from 2026-11-10.
+
+Metabarcoding libraries prepped with typical MiFish protocol.
+
+
+General approach:
+
+1. remove MiFish primers with cutadapt (note: this step is performed in terminal, not R)
+2. perform sequence analysis with dada2 (in R)
+
+
+## Cutadapt
+
+```{sh, eval=F}
+# preliminaries to get cutadapt going
+# activate the conda environment for both cutadapt and blastn/taxonkit
+(base) AKCJM140-DB23:20261110_NFSfecal_MiFish diana.baetscher$ conda activate cutadaptenv
+
+DATA=/Users/diana.baetscher/git-repos/NFS-diets/data/20261110_NFSfecal_MiFish
+
+# below, the first set of () creates an array, containing n elements of the desired trimmed and unique names
+NAMELIST=$(ls ${DATA} | sed 's/e*_L001.*//' | uniq)
+echo "${NAMELIST}"
+
+```
+
+Trim the forward and reverse MiFish primers with Cutadapt and discard any reads without the MiFish primer sequences:
+```{sh, eval=F}
+# mkdir /trimmed
+
+# cutadapt remove MiFish primers
+for i in ${NAMELIST}; do
+   cutadapt --error-rate 0.2 --discard-untrimmed -g GCCGGTAAAACTCGTGCCAGC -G CATAGTGGGGTATCTAATCCCAGTTTG -o 20261110_trimmed/${i}_R1.fastq.gz -p 20261110_trimmed/${i}_R2.fastq.gz "$DATA/${i}_L001_R1_001.fastq.gz" "$DATA/${i}_L001_R2_001.fastq.gz";
+done > cutadapt_not_2025_diets.out
+
+
+# then unzip the reads in the /trimmed directory
+pigz -d *gz
+```
+
+
+The cutadapt step looks good. >99% of reads contained adapters (primers) and were retained.
+
+Offhand, it looks like there are no empty files, so we'll proceed with dada2.
+
+
+## Dada2 and ASV analysis
+
+Prepping for analysis in R and following the basic dada2 workflow:
+
+```{r load-libraries}
+library(dada2)
+library(dplyr)
+
+```
+
+```{r}
+# file location
+path <- "/Users/diana.baetscher/git-repos/NFS-diets/data/20261110_trimmed"
+
+path
+list.files(path)
+```
+
+
+```{r}
+fnFs <- sort(list.files(path, pattern = "_R1.fastq", full.names = TRUE))
+fnRs <- sort(list.files(path, pattern = "_R2.fastq", full.names = TRUE))
+# Extract sample names, assuming filenames have format: SAMPLENAME_XXX.fastq
+sample.names <- sapply(strsplit(basename(fnFs), "_"), `[`, 1)
+```
+
+```{r look-at-sequence-quality-scores}
+plotQualityProfile(fnFs[1:2])
+plotQualityProfile(fnRs[1:2])
+```
+
+
+```{r}
+# Place filtered files in filtered/ subdirectory
+filtFs <- file.path(path, "filtered", paste0(sample.names, "_F_filt.fastq.gz"))
+filtRs <- file.path(path, "filtered", paste0(sample.names, "_R_filt.fastq.gz"))
+names(filtFs) <- sample.names
+names(filtRs) <- sample.names
+```
+
+These parameters typically need to be tweaked substantially to deal with data quality (and amplicon length).
+In this case, I've tested relaxing the truncLen parameter to allow for more reads to merge and now am increasing the maxEE and removing the truncLen to see if that helps retain reads.
+
+- removing the truncLen parameter decreased the number of reads retained.
+- Kim suggested using 100 for both the fwd and rev reads.
+```{r filter-and-trim-PE-reads}
+# modify these parameters - sometimes substantially
+out <- filterAndTrim(fnFs, filtFs, fnRs, filtRs, 
+                     truncLen=c(100,100),
+              maxN=0, maxEE=c(2,2), truncQ=c(2,2), rm.phix=TRUE,
+              compress=TRUE, multithread=TRUE) 
+head(out)
+```
+
+
+Although it looks like these filters keep a fair number of reads, the real test is with the merger step.
+
+```{r}
+# ensure there are no samples without reads
+# as these don't work in the next steps
+out %>%
+  as.data.frame() %>%
+  filter(reads.out <1)
+
+# filter the matrix to retain samples with >0 reads
+```
+
+
+
+Let's move fwd with these for now... and come back if there are other issues.
+
+### Error rates
+```{r}
+# fwd error rates
+errF <- learnErrors(filtFs, multithread=TRUE)
+
+# reverse error rates
+errR <- learnErrors(filtRs, multithread=TRUE)
+
+# plot the erors
+p1 <- plotErrors(errF, nominalQ=TRUE)
+p2 <- plotErrors(errR, nominalQ=TRUE)
+
+p1
+p2
+```
+
+### Sample inference
+
+```{r sample-inference-with-dada}
+
+# forwards
+dadaFs <- dada(filtFs, err=errF, multithread=TRUE)
+
+# reverses
+dadaRs <- dada(filtRs, err=errR, multithread=TRUE)
+
+```
+
+
+
+Merge paired end reads
+```{r}
+# too many reads are getting filtered out during the merge step!
+mergers <- mergePairs(dadaFs, filtFs, dadaRs, filtRs, verbose=TRUE,
+                      minOverlap = 10,
+                      maxMismatch = 0) # adding parameters to see if that helps...
+# Inspect the merger data.frame from the first sample
+head(mergers[[1]])
+
+```
+
+Make a sequence table
+```{r}
+seqtab <- makeSequenceTable(mergers)
+dim(seqtab)
+```
+
+
+```{r}
+# Inspect distribution of sequence lengths
+table(nchar(getSequences(seqtab)))
+```
+
+Let's remove the singletons and off-target sequences
+```{r}
+seqtab2 <- seqtab[,nchar(colnames(seqtab)) %in% 162:182] # expanded the range based on Kim's data analysis
+```
+
+
+
+Remove chimeras
+```{r}
+seqtab.nochim <- removeBimeraDenovo(seqtab2, method="consensus", multithread=TRUE, verbose=TRUE)
+dim(seqtab.nochim)
+```
+
+Calculate frequency of chimeras
+```{r}
+sum(seqtab.nochim)/sum(seqtab2)
+
+```
+
+Track reads through the pipeline
+```{r}
+getN <- function(x) sum(getUniques(x))
+track <- cbind(out, sapply(dadaFs, getN), sapply(dadaRs, getN), sapply(mergers, getN), rowSums(seqtab.nochim))
+
+colnames(track) <- c("input", "filtered", "denoisedF", "denoisedR", "merged", "nonchim")
+rownames(track) <- sample.names
+
+head(track)
+```
+
+## Export files for taxonomy and samples/ASVs
+
+```{r regseqs-asv-output}
+ # #make fasta file with ASVs
+ #    asv_seqs=colnames(seqtab.nochim)
+ #    for(i in 1:length(asv_seqs))
+ #    {
+ #        write.table(paste(">ASV",i, sep=""),file="csv_outputs/NFS_diets_MiFish_ASV_seqtable_not2025.csv", append=TRUE, col.names = F, row.names = F, quote=F)
+ #        write.table(paste(asv_seqs[i], sep=""),file="csv_outputs/NFS_diets_MiFish_ASV_seqtable_not2025.csv", append=TRUE, col.names = F, row.names = F, quote=F)
+ #    }
+```
+
+That's the input for the FASTA blastn search.
+
+Goal: change ASV headers to numbered ASVs that correspond to those output in the FASTA file.
+```{r first-for-poolseqs}
+# # Make map between brief names and full sequences
+# briefToSeq <- colnames(seqtab.nochim)
+# names(briefToSeq) <- paste0("ASV", seq(ncol(seqtab.nochim))) # Seq1, Seq2, ...
+# # Make new sequence table with brief names
+# st.brief <- seqtab.nochim
+# colnames(st.brief) <- names(briefToSeq)
+# 
+# # export the pool seq table with brief names:
+# write.csv(st.brief, file="csv_outputs/NFS_diets_MiFish_ASVtable_not2025.csv")
+```
+
+Now move on to the blastn taxonomy search.
+
+
+## Taxonomy
+
+Run blastn on sedna:
+Copy ASV seqtable to sedna and run using existing scripts (blastn_sedna.sh)
+
+
+```{sh, eval=F}
+cat blastn_out_NFS_mifish_not2025 | taxonkit lineage -c -i 14 > NFS_diet_mifish_taxlineage_not2025.txt
+
+taxonkit reformat NFS_diet_mifish_taxlineage_not2025.txt -i 16 > NFS_diet_mifish_shorttaxlineage_not2025.txt
+
+```
+
+
+########################
+
+Jamie will pick up from here in the Rmd `04-not-2025-diet-analysis.Rmd`
+
+
+
+

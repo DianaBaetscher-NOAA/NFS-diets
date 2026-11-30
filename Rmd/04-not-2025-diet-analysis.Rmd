@@ -1,0 +1,51 @@
+---
+title: "04-not-2025-diet-analysis"
+author: "diana baetscher"
+date: "2026-11-30"
+output: github_document
+---
+
+NFS data from MiSeq run on 2026-11-10.
+
+Initial bioinformatic analysis in the preceding Rmd `03-not-2025-diet-samples.Rmd`.
+
+This is a clean Rmd that doesn't require moving between R and terminal.
+
+
+```{r load-libraries}
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(ggplot2)
+library(tidyverse)
+
+# for adding distribution data
+library(rfishbase)
+
+```
+
+
+```{r mifish-taxonomy}
+taxonomy <-read_tsv("../Rmd/blast_outputs/NFS_diet_mifish_shorttaxlineage_not2025.txt", col_names = F)
+
+# first clean up the header
+taxon_df <- taxonomy %>%
+  select(-X2, -(X4:X16)) %>%  #remove unnecessary columns
+  group_by(X1, X17) %>% # group by the sequence key and the full taxonomy to reduce duplicate entries
+  unique() %>% # doing that reduced the number of entries significantly
+  rename(ASV=X1, perc_id=X3, taxonomy=X17) %>% #rename headers
+  filter(!str_detect(taxonomy, "environmental")) %>% # filter out any environmental samples
+  filter(!str_detect(taxonomy, "synthetic")) %>% # filter out any synthetic "samples"
+  filter(!str_detect(taxonomy, "bacterium")) %>%
+  filter(!str_detect(taxonomy, "bacteria")) %>%
+  filter(!str_detect(taxonomy, "cultured")) %>% # formatting the taxonomy variables
+  filter(str_detect(taxonomy, ";")) %>%
+  separate(taxonomy, into=c("kingdom", "phylum", "class", "order", "family", "genus", "species"), sep = ";") %>% 
+  filter(!str_detect(species, " x ")) %>% # remove hybrids
+   # remove other stuff that isn't on-target or out of range
+   filter(!species %in% c("Homo sapiens", "Canis lupus", "Pan paniscus")) %>% # remove species outside of their range
+  # filter(!str_detect(species, " sp. ")) %>%
+   filter(!genus %in% c("Sus", "Bos", "Gorilla")) #%>% # remove non-marine mammals
+  # filter(!order %in% c("Primates"))
+
+```
