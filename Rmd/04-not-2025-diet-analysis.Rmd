@@ -49,3 +49,111 @@ taxon_df <- taxonomy %>%
   # filter(!order %in% c("Primates"))
 
 ```
+
+#look for non-fish.. lots of fur seal, some Arctic fox, some Reindeer, crested auklet, etc. species that make sense. Why do ratfish (hydrolagus colliei) get filtered out? And lamprey? Do we add cartilaginous and jawless fish back in later?
+```{r}
+not_Actinopteri <- taxon_df %>%
+  ungroup() %>%
+  filter(class != "Actinopteri") %>%
+  select(species, genus, family, order, class, phylum) %>%
+  unique() %>%
+  select(species)
+
+not_Actinopteri %>%
+  left_join(., taxon_df)
+```
+
+
+# look at the fish.. what taxa are in/out of our range
+```{r}
+to_check_range <- taxon_df %>%
+  ungroup() %>%
+  filter(class == "Actinopteri") %>%
+  select(species, genus, family, order, class, phylum) %>%
+  unique()
+
+```
+
+## check ranges for species using rfishbase 
+```{r check-for-synonyms}
+
+#first, validate species names using rfishbase synonyms
+spp_df <- synonyms(to_check_range$species) # this takes a few minutes
+
+syn <- spp_df %>%
+  filter(Status == "synonym")
+
+# this performs the by-row substitution for the synonyms
+to_check_range2 <- to_check_range %>%
+  left_join(., spp_df, by = c("species" = "synonym")) %>%
+  #filter(Status == "synonym") %>%
+  mutate(validated_species = ifelse(Status == "synonym", Species, species))
+
+to_check_range2 %>%
+  filter(validated_species != species) %>%
+  select(species, Species, validated_species)
+```
+
+```{r apply-distribution-range-info}
+# this loads a large table into memory
+# but doesn't take long
+fishbase_spp <- fb_tbl("species")
+head(fishbase_spp)
+
+# get distribution info
+spp_distribution <- faoareas(to_check_range2$validated_species) %>%
+  select(Species, FAO) %>%
+  unique()
+
+# add column to designate if we will consider a species as "in range"- for this study, this will be NE Pacific and Arctic Ocean
+spp_distribution_range <- spp_distribution %>%
+  mutate(in_range = ifelse(is.na(FAO), NA, "no"),
+         in_range = ifelse(FAO == "Pacific, Northeast", "yes", in_range))
+          #in_range = ifelse(FAO == "Arctic Ocean", "yes", in_range)) # not expecting arctic species, but leaving this in
+
+# confirm that the species look appropriate
+# add back synonyms that could be in the blastn output
+syn_to_addback <- spp_distribution_range %>%
+  inner_join(., syn) %>%
+  filter(in_range == "yes") %>%
+  select(Species, synonym, FAO, in_range) %>%
+  unique() %>%
+  rename(species = Species)
+
+# keep just a list of spp names and yes/no/NA for "in range"  - this way we can keep track of what spp didn't have any reference information in fishbase to determine range
+spp_in_range <- spp_distribution_range %>%
+  select(Species, FAO, in_range) %>%
+  filter(in_range == "yes") %>%
+  unique() %>%
+  rename(species = Species) 
+
+all_taxa_in_range <- bind_rows(spp_in_range, syn_to_addback, not_Actinopteri) %>%
+  select(species) %>%
+  unique()
+# some Atlantic species end up in there because of the Arctic...
+```
+
+#Ratfish gets added back in here
+```{r filtering-taxonomy-based-on-distribution-data}
+
+# add back in mammals and non-fishes
+nonfish <- taxon_df %>%
+  filter(class != "Actinopteri")
+
+# keep species that are within the appropriate distribution
+taxa_in_range <- taxon_df %>%
+  inner_join(., all_taxa_in_range) %>%
+  bind_rows(nonfish)
+
+# blastn results that are excluded based on distributions
+taxon_df %>%
+  ungroup() %>%
+  anti_join(., all_taxa_in_range) %>%
+  select(species) %>%
+  unique()
+
+
+taxa_in_range 
+```
+
+Identify the appropriate taxonomic level for each sequence.
