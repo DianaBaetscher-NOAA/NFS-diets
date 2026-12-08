@@ -12,7 +12,7 @@ Initial bioinformatic analysis in the preceding Rmd `03-not-2025-diet-samples.Rm
 This is a clean Rmd that doesn't require moving between R and terminal.
 
 
-#####remember there are reruns of two earlier samples in this run. check for ABLG's and put them here so we remember 
+READ ME PLEASE- This run contains samples reruns of NFS-157X (e06499) and NFS-352H (e06450) on plate NFS_03. These samples were extracted on plate NFS_02 but with low volumes. The results from this run should be used for data analysis. 
 
 ```{r load-libraries}
 library(dplyr)
@@ -481,7 +481,7 @@ pc_filtered_sample_df %>%
 ```
 
 #this is a summary of the number of reads removed by ASV and sample_ID
-#ASV 13 has a lot of reads.. what is ASV13
+#ASV 13 has a lot of reads.. what is ASV13... must be Sturgeon
 ```{r summarize}
 decontaminated_1 <- pc_filtered_sample_df %>%
   dplyr::select(sample, ASV, reads_removed) %>%
